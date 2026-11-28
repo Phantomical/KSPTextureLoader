@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Threading.Tasks;
 using KSPTextureLoader.Utils;
 using Unity.Collections;
@@ -8,13 +7,14 @@ namespace KSPTextureLoader.Format.Bundle;
 
 /// <summary>
 /// Reads just the UnityFS header and directory of a bundle (the list of
-/// contained files and their decompressed sizes) without decompressing the bulk
-/// block data. Used by <see cref="BundleIndex"/> to discover the internal
-/// <c>CAB-&lt;hash&gt;</c> name needed to build <c>archive:/</c> paths.
+/// contained files and their decompressed sizes, plus the storage blocks)
+/// without decompressing the bulk block data. Used by <see cref="BundleIndex"/>
+/// to discover the internal <c>CAB-&lt;hash&gt;</c> name needed to build
+/// <c>archive:/</c> paths, and to locate uncompressed data in the file.
 /// </summary>
 internal static class BundleDirectory
 {
-    public static async Task<List<BundleNode>> ReadAsync(string diskPath)
+    public static async Task<BundleLayout> ReadAsync(string diskPath)
     {
         long fileLength = new System.IO.FileInfo(diskPath).Length;
 
@@ -73,8 +73,9 @@ internal static class BundleDirectory
                     (int)header.UncompressedBlocksInfoSize
                 );
 
-                return BlocksInfo.ParseNodes(
-                    new EndianBinaryReader(uncompressed.GetUnsafePtr(), uncompressed.Length)
+                return BlocksInfo.Parse(
+                    new EndianBinaryReader(uncompressed.GetUnsafePtr(), uncompressed.Length),
+                    header.BlockDataStart
                 );
             }
         }

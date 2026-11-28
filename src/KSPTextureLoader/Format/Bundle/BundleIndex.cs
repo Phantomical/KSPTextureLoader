@@ -11,8 +11,10 @@ namespace KSPTextureLoader.Format.Bundle;
 /// A cached, parse-once index of the texture content of a single mounted asset
 /// bundle. Building it parses the UnityFS directory and serialized file(s) once
 /// (object table, type trees and the <c>AssetBundle.m_Container</c> name map);
-/// after that each <see cref="LoadTextureAsync"/> is a dictionary lookup plus a
-/// single <c>AsyncReadManager</c> read of just that texture's pixels.
+/// after that each <see cref="LoadTextureAsync"/> is a dictionary lookup plus
+/// either a memory mapping of the bundle file (when the texture's pixels are
+/// stored uncompressed) or a single <c>AsyncReadManager</c> read of just that
+/// texture's pixels.
 /// </summary>
 ///
 /// <remarks>
@@ -35,12 +37,30 @@ internal sealed class BundleIndex
     readonly Dictionary<string, Entry> entries;
     readonly List<string> names;
 
+    /// <summary>The bundle file on disk.</summary>
+    readonly string bundleDiskPath;
+    readonly BundleLayout layout;
+
+    /// <summary>The bundle's contained files, keyed by file name.</summary>
+    readonly Dictionary<string, BundleNode> nodesByName;
+
     public IReadOnlyList<string> TextureNames => names;
 
-    BundleIndex(Dictionary<string, Entry> entries, List<string> names)
+    BundleIndex(
+        Dictionary<string, Entry> entries,
+        List<string> names,
+        string bundleDiskPath,
+        BundleLayout layout
+    )
     {
         this.entries = entries;
         this.names = names;
+        this.bundleDiskPath = bundleDiskPath;
+        this.layout = layout;
+
+        nodesByName = new(StringComparer.OrdinalIgnoreCase);
+        foreach (var node in layout.Nodes)
+            nodesByName[LastComponent(node.Path)] = node;
     }
 
     public bool Contains(string assetName) =>
@@ -75,11 +95,11 @@ internal sealed class BundleIndex
     {
         return Task.Run(async () =>
         {
-            var nodes = await BundleDirectory.ReadAsync(bundleDiskPath);
+            var layout = await BundleDirectory.ReadAsync(bundleDiskPath);
 
             // Index every serialized file in parallel.
             var jobs = new List<Task<PartialIndex>>();
-            foreach (var node in nodes)
+            foreach (var node in layout.Nodes)
             {
                 if (IsResource(node.Path))
                     continue;
@@ -112,7 +132,7 @@ internal sealed class BundleIndex
                     entries[pair.Key] = pair.Value;
             }
 
-            return new BundleIndex(entries, names);
+            return new BundleIndex(entries, names, bundleDiskPath, layout);
         });
     }
 
@@ -346,9 +366,10 @@ internal sealed class BundleIndex
     }
 
     /// <summary>
-    /// Load the named texture's pixels through <c>archive:/</c> and wrap them in a
-    /// <see cref="CPUTexture2D"/>. No re-parsing occurs; only the pixel bytes are
-    /// read.
+    /// Load the named texture's pixels and wrap them in a <see cref="CPUTexture2D"/>.
+    /// No re-parsing occurs. If the pixels are stored uncompressed in the bundle
+    /// file then the texture is backed by a memory mapping of the file; otherwise
+    /// only the pixel bytes are read through <c>archive:/</c>.
     /// </summary>
     public async Task<CPUTexture2D> LoadTextureAsync(string assetName)
     {
@@ -362,6 +383,10 @@ internal sealed class BundleIndex
             throw new InvalidDataException(
                 $"texture \"{info.Name}\" has invalid dimensions {info.Width}x{info.Height}"
             );
+
+        var mapped = TryLoadMemoryMapped(entry);
+        if (mapped is not null)
+            return mapped;
 
         LargeNativeArray<byte> data;
         if (info.Streamed)
@@ -394,6 +419,106 @@ internal sealed class BundleIndex
         );
         texture.Name = info.Name;
         return texture;
+    }
+
+    /// <summary>
+    /// Locate the texture's pixel bytes in the bundle file on disk. This fails
+    /// if any part of them sits in a compressed block.
+    /// </summary>
+    bool TryGetFileRegion(in Entry entry, out long fileOffset, out long length)
+    {
+        fileOffset = -1;
+        var info = entry.Info;
+
+        string nodeName;
+        long offset;
+        if (info.Streamed)
+        {
+            nodeName = LastComponent(info.StreamPath);
+            offset = info.StreamOffset;
+            length = info.StreamSize;
+        }
+        else
+        {
+            nodeName = LastComponent(entry.SerializedArchivePath);
+            offset = info.ImageDataOffset;
+            length = info.ImageDataLength;
+        }
+
+        if (length <= 0 || offset < 0)
+            return false;
+        if (!nodesByName.TryGetValue(nodeName, out var node))
+            return false;
+        if (offset + length > node.Size)
+            return false;
+
+        return layout.TryMapToFile(node.Offset + offset, length, out fileOffset);
+    }
+
+    /// <summary>
+    /// Create a CPU texture backed by a memory mapping of the bundle file.
+    /// Returns null if the texture's pixels can't be mapped, in which case the
+    /// caller should read them instead.
+    /// </summary>
+    CPUTexture2D TryLoadMemoryMapped(in Entry entry)
+    {
+        if (!TryGetFileRegion(entry, out long fileOffset, out long length))
+            return null;
+
+        DDSLoader.MmapInfo mmap;
+        try
+        {
+            mmap = DDSLoader.MapFile(bundleDiskPath);
+        }
+        catch (Exception e)
+        {
+            LogMapFailure(e);
+            return null;
+        }
+
+        if (fileOffset + length > mmap.fileLength)
+        {
+            mmap.Dispose();
+            return null;
+        }
+
+        var info = entry.Info;
+        CPUTexture2D texture;
+        try
+        {
+            texture = CPUTexture2D.Create(
+                mmap.file,
+                mmap.accessor,
+                mmap.GetLargeNativeArray(fileOffset, length),
+                info.Width,
+                info.Height,
+                info.MipCount,
+                (TextureFormat)info.TextureFormat
+            );
+        }
+        catch (NotSupportedException)
+        {
+            // Create has already released the mapping.
+            throw;
+        }
+        catch
+        {
+            mmap.Dispose();
+            throw;
+        }
+
+        texture.Name = info.Name;
+        return texture;
+    }
+
+    void LogMapFailure(Exception e)
+    {
+        if (Config.Instance.DebugMode < DebugLevel.Trace)
+            return;
+
+        _ = AsyncUtil.LaunchMainThreadTask(() =>
+            Debug.Log($"[KSPTextureLoader] Could not memory map asset bundle {bundleDiskPath}: {e}")
+        );
     }
 
     static bool IsResource(string path) =>

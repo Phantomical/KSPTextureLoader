@@ -1390,7 +1390,7 @@ internal static class DDSLoader
         });
     }
 
-    unsafe struct MmapInfo : IDisposable
+    internal unsafe struct MmapInfo : IDisposable
     {
         public long fileLength;
         public MemoryMappedFile file;
@@ -1415,7 +1415,7 @@ internal static class DDSLoader
             new(pointer + offset, length, Allocator.Invalid);
     }
 
-    static unsafe MmapInfo MapFile(string diskPath)
+    internal static unsafe MmapInfo MapFile(string diskPath)
     {
         var info = new MmapInfo
         {
