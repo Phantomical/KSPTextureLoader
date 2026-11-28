@@ -12,9 +12,16 @@ jobs:
       - uses: actions/checkout@v4
       - uses: KSP1Retooled/KSPBuildTools/.github/actions/setup-ckan@2.0.1
 
+      # Build against the newest Retooled release. Every Retooled release so far
+      # is a pre-release, which `gh release download` skips when no tag is
+      # given, so look up the newest tag explicitly.
       - name: Download Retooled libs
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          wget --quiet https://github.com/KSP1Retooled/retooled/releases/download/0.0.0-rc6/retooled-refs.zip -O /tmp/retooled-refs.zip
+          TAG=$(gh release list -R KSP1Retooled/retooled --exclude-drafts --limit 1 --json tagName -q '.[0].tagName')
+          echo "Using Retooled $TAG"
+          gh release download "$TAG" -R KSP1Retooled/retooled -p retooled-refs.zip -O /tmp/retooled-refs.zip
           unzip -q /tmp/retooled-refs.zip -d /tmp/retooled
 
       # The Unity.Burst + Unity.Mathematics bundle (KSPTextureLoader.Burst.dll) ships
