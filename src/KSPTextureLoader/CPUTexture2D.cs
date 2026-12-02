@@ -558,6 +558,8 @@ public abstract partial class CPUTexture2D : ICPUTexture2D, ICompileToTexture, I
     private static int GetTotalSize<T>(in T tex)
         where T : ICPUTexture2D
     {
+        ValidateDimensions(tex.Width, tex.Height, tex.MipCount);
+
         int w = tex.Width;
         int h = tex.Height;
         int size = 0;
@@ -657,8 +659,39 @@ public abstract partial class CPUTexture2D : ICPUTexture2D, ICompileToTexture, I
         pixelIndex = (y % 4) * 4 + (x % 4);
     }
 
+    /// <summary>
+    /// The largest width or height a CPU texture may have. This matches
+    /// Unity's own texture size limit and keeps every size and pixel index
+    /// within an <c>int</c>.
+    /// </summary>
+    internal const int MaxDimension = 16384;
+
+    /// <summary>
+    /// Throw if the dimensions can't describe a real texture. Texture headers
+    /// come straight from files on disk, and a size that overflows would let
+    /// the decode jobs read past the end of the texture data.
+    /// </summary>
+    internal static void ValidateDimensions(int width, int height, int mipCount)
+    {
+        if (width < 1 || width > MaxDimension || height < 1 || height > MaxDimension)
+            throw new Exception(
+                $"invalid texture dimensions {width}x{height} (each side must be between 1 and {MaxDimension})"
+            );
+
+        int maxMipCount = 1;
+        for (int size = Math.Max(width, height); size > 1; size >>= 1)
+            maxMipCount += 1;
+
+        if (mipCount < 1 || mipCount > maxMipCount)
+            throw new Exception(
+                $"invalid mip count {mipCount} for a {width}x{height} texture (must be between 1 and {maxMipCount})"
+            );
+    }
+
     static int GetTotalBlockCount(int width, int height, int mipCount)
     {
+        ValidateDimensions(width, height, mipCount);
+
         int count = 0;
         for (int m = 0; m < mipCount; m++)
         {

@@ -51,6 +51,8 @@ partial class CPUTexture2D
             this.Width = width;
             this.Height = height;
 
+            ValidateDimensions(width, height, 1);
+
             int expected = PaletteBytes + width * height;
             if (expected != data.Length)
                 throw new Exception(
